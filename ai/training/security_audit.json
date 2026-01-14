@@ -1,0 +1,15 @@
+{
+  "status": "passed",
+  "timestamp": "2026-01-14T00:00:18.143242",
+  "findings": {
+    "critical": [],
+    "high": [],
+    "medium": []
+  },
+  "summary": {
+    "critical_count": 0,
+    "high_count": 0,
+    "medium_count": 0,
+    "files_scanned": 8
+  }
+}

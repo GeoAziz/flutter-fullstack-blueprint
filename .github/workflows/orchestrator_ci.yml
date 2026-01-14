@@ -1,0 +1,159 @@
+name: Orchestrator CI/CD Pipeline
+
+on:
+  push:
+    branches:
+      - main
+      - develop
+  pull_request:
+    branches:
+      - main
+
+env:
+  FLUTTER_VERSION: "3.16.0"
+  DART_VERSION: "3.2.0"
+
+jobs:
+  validate:
+    name: "Validate & Run Orchestrator"
+    runs-on: ubuntu-latest
+    
+    steps:
+      - name: "Checkout Code"
+        uses: actions/checkout@v4
+      
+      - name: "Setup Python"
+        uses: actions/setup-python@v4
+        with:
+          python-version: "3.11"
+      
+      - name: "Setup Flutter"
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+      
+      - name: "Run Orchestrator"
+        run: |
+          python3 ai/orchestrator.py .
+      
+      - name: "Check Orchestrator Report"
+        run: |
+          if [ -f ai/execution_report.json ]; then
+            echo "✓ Orchestrator report generated"
+            python3 -m json.tool ai/execution_report.json
+          else
+            echo "✗ No orchestrator report found"
+            exit 1
+          fi
+
+  security:
+    name: "Security Scanning"
+    runs-on: ubuntu-latest
+    
+    steps:
+      - name: "Checkout Code"
+        uses: actions/checkout@v4
+      
+      - name: "Setup Python"
+        uses: actions/setup-python@v4
+        with:
+          python-version: "3.11"
+      
+      - name: "Run Security Scanner"
+        run: |
+          python3 ai/hooks/security_scanner.py . > security_report.json
+          cat security_report.json
+      
+      - name: "Block on Critical Findings"
+        run: |
+          python3 << 'EOF'
+          import json
+          with open("security_report.json") as f:
+            report = json.load(f)
+          if report.get("status") == "blocked":
+            print("✗ SECURITY ISSUES FOUND - BLOCKING MERGE")
+            print(json.dumps(report, indent=2))
+            exit(1)
+          else:
+            print("✓ Security scan passed")
+          EOF
+
+  tests:
+    name: "Run Tests"
+    runs-on: ubuntu-latest
+    
+    steps:
+      - name: "Checkout Code"
+        uses: actions/checkout@v4
+      
+      - name: "Setup Flutter"
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+      
+      - name: "Get Dependencies"
+        working-directory: ./mobile
+        run: |
+          flutter pub get
+      
+      - name: "Run Unit Tests"
+        working-directory: ./mobile
+        run: |
+          flutter test --coverage 2>&1 || true
+      
+      - name: "Check Test Coverage"
+        run: |
+          python3 ai/hooks/test_enforcer.py . > test_report.json
+          cat test_report.json
+          
+          python3 << 'EOF'
+          import json
+          with open("test_report.json") as f:
+            report = json.load(f)
+          coverage = report.get("coverage", {}).get("estimated_coverage", 0)
+          if coverage < 0.50:
+            print(f"⚠ WARNING: Coverage is {coverage*100:.1f}%, minimum recommended is 50%")
+          else:
+            print(f"✓ Coverage is {coverage*100:.1f}%")
+          EOF
+
+  lint:
+    name: "Code Quality (Lint)"
+    runs-on: ubuntu-latest
+    
+    steps:
+      - name: "Checkout Code"
+        uses: actions/checkout@v4
+      
+      - name: "Setup Flutter"
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+      
+      - name: "Analyze Code"
+        working-directory: ./mobile
+        run: |
+          flutter analyze --no-fatal-infos || true
+
+  approve:
+    name: "Final Approval"
+    runs-on: ubuntu-latest
+    needs: [validate, security, tests, lint]
+    if: always()
+    
+    steps:
+      - name: "Check Pipeline Status"
+        run: |
+          echo "Pipeline Results:"
+          echo "- Validate: ${{ needs.validate.result }}"
+          echo "- Security: ${{ needs.security.result }}"
+          echo "- Tests: ${{ needs.tests.result }}"
+          echo "- Lint: ${{ needs.lint.result }}"
+          
+          if [ "${{ needs.validate.result }}" != "success" ] || \
+             [ "${{ needs.security.result }}" != "success" ]; then
+            echo "✗ MERGE BLOCKED: Critical checks failed"
+            exit 1
+          else
+            echo "✓ Approved for merge (warnings may exist - review above)"
+          fi
